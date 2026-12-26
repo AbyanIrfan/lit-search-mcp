@@ -10,13 +10,35 @@ import re
 
 from defusedxml import ElementTree as ET
 
+from mcp.server.auth.settings import AuthSettings
+from pydantic import AnyHttpUrl
+
+from lit_search_mcp.auth import Auth0TokenVerifier
+
 load_dotenv()
 
 S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 FIELDS = "title,year,authors,venue,citationCount,externalIds,abstract,url"
 ARXIV_URL = "https://export.arxiv.org/api/query"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
-mcp = MCPServer("lit-search")
+def build_server() -> MCPServer:
+    """Build the server, with Auth0 auth if it's configured."""
+    domain = os.getenv("AUTH0_DOMAIN", "").removeprefix("https://").strip("/")
+    if not domain:
+        return MCPServer("lit-search")  # local stdio development
+    return MCPServer(
+        "lit-search",
+        token_verifier=Auth0TokenVerifier(domain, os.environ["AUTH0_AUDIENCE"]),
+        auth=AuthSettings(
+            issuer_url=AnyHttpUrl(f"https://{domain}/"),
+            resource_server_url=AnyHttpUrl(os.environ["RESOURCE_SERVER_URL"]),
+            required_scopes=["search:papers"],
+            validate_token_resource=False,  # Auth0 uses its own audience IDs; the verifier checks aud
+        ),
+    )
+
+
+mcp = build_server()
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str, params: dict, headers: dict, retries: int = 3) -> httpx.Response:
     """GET with exponential backoff on 429 rate-limit responses."""
@@ -111,7 +133,10 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
     return papers
 
 def main():
-    mcp.run()
+    transport = os.getenv("MCP_TRANSPORT", "stdio")
+    if transport != "stdio" and not os.getenv("AUTH0_DOMAIN"):
+        raise SystemExit("Refusing to serve over HTTP without auth: set AUTH0_DOMAIN.")
+    mcp.run(transport=transport)
 
 if __name__ == "__main__":
     main()

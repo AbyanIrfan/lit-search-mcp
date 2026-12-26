@@ -129,3 +129,10 @@ async def test_arxiv_error_raises_readable_error():
     respx.get(url__startswith=ARXIV).mock(return_value=httpx.Response(503))
     with pytest.raises(ToolError, match="HTTP 503"):
         await server.search_arxiv("QAOA")
+
+# Testing Auth
+def test_http_without_auth_refuses_to_start(monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "streamable-http")
+    monkeypatch.delenv("AUTH0_DOMAIN", raising=False)
+    with pytest.raises(SystemExit):
+        server.main()
