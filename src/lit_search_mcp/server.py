@@ -1,23 +1,20 @@
 import asyncio
 import os
-
-import httpx
-from dotenv import load_dotenv
-from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
-
 import re
 
-from defusedxml import ElementTree as ET
-
-from mcp.server.auth.settings import AuthSettings
-from pydantic import AnyHttpUrl
-
-from lit_search_mcp.auth import Auth0TokenVerifier
+import httpx
 import uvicorn
+from defusedxml import ElementTree as ET
+from dotenv import load_dotenv
+from mcp.server import MCPServer
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import AnyHttpUrl
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+
+from lit_search_mcp.auth import Auth0TokenVerifier
 
 load_dotenv()
 

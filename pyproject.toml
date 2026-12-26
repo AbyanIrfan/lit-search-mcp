@@ -29,6 +29,7 @@ dev = [
     "pytest-asyncio>=1.5.0",
     "pytest-cov>=7.1.0",
     "respx>=0.23.1",
+    "ruff>=0.17.8",
 ]
 
 [tool.pytest.ini_options]
@@ -38,3 +39,9 @@ asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 source = ["lit_search_mcp"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
