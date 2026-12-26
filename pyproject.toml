@@ -1,0 +1,21 @@
+[project]
+name = "lit-search-mcp"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Abyan Irfan", email = "a.irfan@vikes.csuohio.edu" }
+]
+requires-python = ">=3.14"
+dependencies = [
+    "httpx>=0.29.0",
+    "mcp[cli]>=2.4.1",
+    "python-dotenv>=1.2.5",
+]
+
+[project.scripts]
+lit-search-mcp = "lit_search_mcp:main"
+
+[build-system]
+requires = ["uv_build>=0.11.28,<0.12.0"]
+build-backend = "uv_build"
