@@ -6,10 +6,16 @@ from dotenv import load_dotenv
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+import re
+
+from defusedxml import ElementTree as ET
+
 load_dotenv()
 
 S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 FIELDS = "title,year,authors,venue,citationCount,externalIds,abstract,url"
+ARXIV_URL = "https://export.arxiv.org/api/query"
+ATOM = {"a": "http://www.w3.org/2005/Atom"}
 mcp = MCPServer("lit-search")
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str, params: dict, headers: dict, retries: int = 3) -> httpx.Response:
@@ -60,6 +66,49 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
         }
         for p in data
     ]
+@mcp.tool()
+async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -> list[dict]:
+    """Search arXiv directly for preprints, including very recent ones.
+
+    Use this for the newest work, or when Semantic Scholar is missing a paper's
+    arXiv link or abstract.
+
+    Args:
+        query: Keywords, e.g. "warm-start QAOA XY mixer".
+        limit: Number of papers to return (1 to 20).
+        newest_first: Sort by submission date instead of relevance.
+    """
+    limit = max(1, min(limit, 20))
+    words = query.split()
+    if not words:
+        raise ToolError("query must contain at least one word.")
+    params = {
+        "search_query": " AND ".join(f"all:{w}" for w in words),
+        "max_results": limit,
+        "sortBy": "submittedDate" if newest_first else "relevance",
+        "sortOrder": "descending",
+    }
+
+    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+        resp = await _get_with_retry(client, ARXIV_URL, params, {})
+    if resp.status_code != 200:
+        raise ToolError(f"arXiv returned HTTP {resp.status_code}.")
+
+    root = ET.fromstring(resp.text)
+    papers = []
+    for entry in root.findall("a:entry", ATOM):
+        raw_id = entry.findtext("a:id", default="", namespaces=ATOM).rsplit("/abs/", 1)[-1]
+        arxiv_id = re.sub(r"v\d+$", "", raw_id)
+        papers.append({
+            "title": " ".join(entry.findtext("a:title", default="", namespaces=ATOM).split()),
+            "published": entry.findtext("a:published", default="", namespaces=ATOM)[:10],
+            "authors": [a.findtext("a:name", default="", namespaces=ATOM)
+                        for a in entry.findall("a:author", ATOM)][:5],
+            "arxiv_id": arxiv_id,
+            "url": f"https://arxiv.org/abs/{arxiv_id}",
+            "abstract": " ".join(entry.findtext("a:summary", default="", namespaces=ATOM).split())[:500],
+        })
+    return papers
 
 def main():
     mcp.run()

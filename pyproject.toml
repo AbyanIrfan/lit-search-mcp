@@ -8,13 +8,14 @@ authors = [
 ]
 requires-python = ">=3.14"
 dependencies = [
+    "defusedxml>=0.7.1",
     "httpx>=0.29.0",
     "mcp[cli]>=2.4.1",
     "python-dotenv>=1.2.5",
 ]
 
 [project.scripts]
-lit-search-mcp = "lit_search_mcp:main"
+lit-search-mcp = "lit_search_mcp.server:main"
 
 [build-system]
 requires = ["uv_build>=0.11.28,<0.12.0"]
