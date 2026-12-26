@@ -46,7 +46,13 @@ async def health(request: Request) -> JSONResponse:
     """Liveness probe for Azure. Unauthenticated, so it returns nothing sensitive."""
     return JSONResponse({"status": "ok"})
 
-async def _get_with_retry(client: httpx.AsyncClient, url: str, params: dict, headers: dict, retries: int = 3) -> httpx.Response:
+async def _get_with_retry(
+    client: httpx.AsyncClient,
+    url: str,
+    params: dict,
+    headers: dict,
+    retries: int = 3,
+) -> httpx.Response:
     """GET with exponential backoff on 429 rate-limit responses."""
     for attempt in range(retries):
         resp = await client.get(url, params=params, headers=headers)
