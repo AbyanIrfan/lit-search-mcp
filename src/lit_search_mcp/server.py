@@ -14,6 +14,10 @@ from mcp.server.auth.settings import AuthSettings
 from pydantic import AnyHttpUrl
 
 from lit_search_mcp.auth import Auth0TokenVerifier
+import uvicorn
+from mcp.server.transport_security import TransportSecuritySettings
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 load_dotenv()
 
@@ -39,6 +43,11 @@ def build_server() -> MCPServer:
 
 
 mcp = build_server()
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    """Liveness probe for Azure. Unauthenticated, so it returns nothing sensitive."""
+    return JSONResponse({"status": "ok"})
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str, params: dict, headers: dict, retries: int = 3) -> httpx.Response:
     """GET with exponential backoff on 429 rate-limit responses."""
@@ -134,9 +143,26 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
 
 def main():
     transport = os.getenv("MCP_TRANSPORT", "stdio")
-    if transport != "stdio" and not os.getenv("AUTH0_DOMAIN"):
+    if transport == "stdio":
+        mcp.run()
+        return
+    if not os.getenv("AUTH0_DOMAIN"):
         raise SystemExit("Refusing to serve over HTTP without auth: set AUTH0_DOMAIN.")
-    mcp.run(transport=transport)
+
+    hosts = [h.strip() for h in os.getenv("ALLOWED_HOSTS", "127.0.0.1,localhost").split(",") if h.strip()]
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=hosts + [f"{h}:*" for h in hosts],
+        allowed_origins=[f"https://{h}" for h in hosts] + [f"http://{h}:*" for h in hosts],
+    )
+    app = mcp.streamable_http_app(transport_security=security)
+    uvicorn.run(
+        app,
+        host=os.getenv("HOST", "127.0.0.1"),
+        port=int(os.getenv("PORT", "8000")),
+        proxy_headers=True,       # Azure ends HTTPS at its proxy and forwards plain HTTP
+        forwarded_allow_ips="*",  # only Azure's proxy can reach the container
+    )
 
 if __name__ == "__main__":
     main()
