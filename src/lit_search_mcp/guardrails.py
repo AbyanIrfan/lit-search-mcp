@@ -19,9 +19,12 @@ def clean_text(text: str) -> str:
     return " ".join(visible.split())
 
 
-def screen(text: str) -> tuple[str, bool]:
-    """Return (safe_text, flagged). Flagged text is withheld instead of passed to the model."""
+def screen(text: str, field: str = "abstract") -> tuple[str, bool]:
+    """Return (safe_text, flagged). Flagged text is withheld instead of passed to the model.
+
+    field names the withheld field in the placeholder message.
+    """
     cleaned = clean_text(text)
     if _INJECTION.search(cleaned):
-        return "[abstract withheld: contained text resembling instructions to an AI system]", True
+        return f"[{field} withheld: contained text resembling instructions to an AI system]", True
     return cleaned, False

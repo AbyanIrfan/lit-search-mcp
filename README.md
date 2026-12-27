@@ -31,15 +31,15 @@ The server is an OAuth 2.1 **resource server**: it verifies tokens and never iss
 
 ## Security
 
-- **JWT verification.** Every HTTP request needs a bearer token. The verifier checks the RS256 signature against Auth0's published keys, plus the issuer, audience and expiry. Only RS256 is accepted, which blocks algorithm-swap attacks such as `alg: none` or HS256 forgeries.
+- **JWT verification.** Every request to `/mcp` needs a bearer token. The verifier checks the RS256 signature against Auth0's published keys, plus the issuer, audience and expiry. Only RS256 is accepted, which blocks algorithm-swap attacks such as `alg: none` or HS256 forgeries.
 - **Scoped access.** Tokens must carry the `search:papers` scope. A valid token without it gets a 403.
 - **Fail closed.** Any verification error, including Auth0 being unreachable, rejects the request. The server refuses to start in HTTP mode without auth configured.
 - **DNS-rebinding protection.** An explicit host allowlist (`ALLOWED_HOSTS`) stays on in production. A valid token sent to an unexpected host still gets a 421.
-- **Input validation.** Result limits are clamped, empty queries are rejected and tool errors return safe, readable messages without stack traces.
+- **Input validation.** Result limits are clamped, `search_arxiv` rejects empty queries and tool errors return safe, readable messages without stack traces.
 - **Safe XML parsing.** arXiv's Atom feed is parsed with `defusedxml`.
 - **Secrets stay out of code and images.** API keys come from environment variables or a git-ignored `.env` file, `.dockerignore` keeps `.env` out of the image and in Azure the key lives in the Container Apps secret store.
 - **Least-privilege container.** The image runs as a non-root user.
-- **Prompt-injection screening.** Titles and abstracts from external APIs are stripped of invisible characters and screened for instruction-like text. Matches are withheld and flagged with `abstract_flagged`. Both tools are read-only, so an injected instruction can't make the server take any action.
+- **Prompt-injection screening.** Titles and abstracts from external APIs are stripped of invisible characters and screened against a short list of instruction-like phrases. A matching field is replaced with a placeholder and flagged with `title_flagged` or `abstract_flagged`, while the paper's URL and arXiv ID are kept so it stays identifiable. Other fields, such as author and venue names, are not screened. Both tools are read-only, so an injected instruction can't make the server take any action.
 
 ## Project structure
 
@@ -114,7 +114,7 @@ MCP_TRANSPORT=streamable-http uv run lit-search-mcp
 uv run pytest --cov --cov-report=term-missing
 ```
 
-26 tests use mocked HTTP (respx), so they run offline in a few seconds. Guardrail tests check that injection phrases are withheld, including ones hidden with zero-width characters. They cover field mapping, input validation, retry with exponential backoff on 429 responses and readable error handling. The auth tests sign their own tokens with a throwaway RSA key and check that valid tokens pass while expired, wrong-audience, wrong-issuer, forged-signature, HS256-swapped and malformed tokens are rejected.
+30 tests run offline in a few seconds, using mocked HTTP (respx), with 91% line coverage. Guardrail tests check that injection phrases in titles and abstracts are withheld, including ones hidden with zero-width characters. Registration tests check which tools the server lists with `ENABLE_ARXIV` on and off. The search tests cover field mapping, input validation, retry with exponential backoff on 429 responses and readable error handling. The auth tests sign their own tokens with a throwaway RSA key and check that valid tokens pass while expired, wrong-audience, wrong-issuer, forged-signature, HS256-swapped and malformed tokens are rejected.
 
 Linting uses ruff:
 

@@ -21,7 +21,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from lit_search_mcp.auth import Auth0TokenVerifier
-from lit_search_mcp.guardrails import clean_text, screen
+from lit_search_mcp.guardrails import screen
 
 logger = logging.getLogger("lit_search_mcp")
 
@@ -82,6 +82,12 @@ def instrumented(fn):
             }})
 
     return wrapper
+
+def _title_fields(raw: str | None) -> dict:
+    text, flagged = screen(raw or "", field="title")
+    if flagged:
+        logger.warning("title_flagged", extra={"fields": {"event": "title_flagged"}})
+    return {"title": text, "title_flagged": flagged}
 
 def _abstract_fields(raw: str | None) -> dict:
     text, flagged = screen(raw or "")
@@ -188,7 +194,7 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
 
     return [
         {
-            "title": clean_text(p.get("title") or ""),
+            **_title_fields(p.get("title")),
             "year": p.get("year"),
             "authors": [a["name"] for a in p.get("authors", [])][:5],
             "venue": p.get("venue"),
@@ -212,8 +218,6 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
         limit: Number of papers to return (1 to 20).
         newest_first: Sort by submission date instead of relevance.
     """
-    if ARXIV_ENABLED:
-        mcp.tool()(search_arxiv)
     limit = max(1, min(limit, 20))
     words = query.split()
     if not words:
@@ -248,7 +252,7 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
         raw_id = entry.findtext("a:id", default="", namespaces=ATOM).rsplit("/abs/", 1)[-1]
         arxiv_id = re.sub(r"v\d+$", "", raw_id)
         papers.append({
-            "title": clean_text(entry.findtext("a:title", default="", namespaces=ATOM)),
+            **_title_fields(entry.findtext("a:title", default="", namespaces=ATOM)),
             "published": entry.findtext("a:published", default="", namespaces=ATOM)[:10],
             "authors": [a.findtext("a:name", default="", namespaces=ATOM)
                         for a in entry.findall("a:author", ATOM)][:5],
@@ -257,6 +261,9 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
             **_abstract_fields(entry.findtext("a:summary", default="", namespaces=ATOM)),
         })
     return papers
+
+if ARXIV_ENABLED:
+    mcp.tool()(search_arxiv)
 
 def main():
     configure_logging()
