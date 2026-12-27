@@ -39,6 +39,7 @@ The server is an OAuth 2.1 **resource server**: it verifies tokens and never iss
 - **Safe XML parsing.** arXiv's Atom feed is parsed with `defusedxml`.
 - **Secrets stay out of code and images.** API keys come from environment variables or a git-ignored `.env` file, `.dockerignore` keeps `.env` out of the image and in Azure the key lives in the Container Apps secret store.
 - **Least-privilege container.** The image runs as a non-root user.
+- **Prompt-injection screening.** Titles and abstracts from external APIs are stripped of invisible characters and screened for instruction-like text. Matches are withheld and flagged with `abstract_flagged`. Both tools are read-only, so an injected instruction can't make the server take any action.
 
 ## Project structure
 
@@ -113,7 +114,7 @@ MCP_TRANSPORT=streamable-http uv run lit-search-mcp
 uv run pytest --cov --cov-report=term-missing
 ```
 
-Tests use mocked HTTP (`respx`), so they run offline in about two seconds. They cover field mapping, input validation, retry with exponential backoff on 429 responses and readable error handling. The auth tests sign their own tokens with a throwaway RSA key and check that valid tokens pass while expired, wrong-audience, wrong-issuer, forged-signature, HS256-swapped and malformed tokens are rejected.
+26 tests use mocked HTTP (respx), so they run offline in a few seconds. Guardrail tests check that injection phrases are withheld, including ones hidden with zero-width characters. They cover field mapping, input validation, retry with exponential backoff on 429 responses and readable error handling. The auth tests sign their own tokens with a throwaway RSA key and check that valid tokens pass while expired, wrong-audience, wrong-issuer, forged-signature, HS256-swapped and malformed tokens are rejected.
 
 Linting uses ruff:
 
@@ -127,8 +128,35 @@ GitHub Actions runs on every push and pull request:
 
 1. **Test:** installs locked dependencies, lints with ruff and runs pytest with an 85% coverage gate.
 2. **Image:** builds the Docker image, starts the container and smoke-tests it (`/health` must answer and `/mcp` must return 401 without a token), then on `main` pushes it to GitHub Container Registry tagged with the commit SHA and `latest`.
+3. **Deploy:** on `main`, signs in to Azure with OpenID Connect (no stored cloud credentials), deploys the image tagged with this commit's SHA to Azure Container Apps and waits until the live `/health` check passes.
 
 Pull requests run every check but never publish an image.
+
+## Observability
+
+The server writes one JSON object per log line. Every tool call logs the tool, caller (Auth0 client ID), outcome (`ok`, `tool_error` or `unexpected_error`), result count, latency and a truncated query. Upstream retries are logged separately. In Azure, latency and errors per tool can be queried in Log Analytics:
+
+```kusto
+ContainerAppConsoleLogs_CL
+| where ContainerAppName_s == "lit-search-mcp"
+| extend e = parse_json(substring(Log_s, indexof(Log_s, "{")))
+| where e.event == "tool_call"
+| summarize calls = count(), errors = countif(tostring(e.outcome) != "ok"),
+            p50_ms = percentile(toint(e.duration_ms), 50), p95_ms = percentile(toint(e.duration_ms), 95)
+  by tool = tostring(e.tool)
+```
+
+## Evals
+
+`evals/run_evals.py` checks retrieval quality against the live Semantic Scholar API. A fixed set of queries each expects a known key paper, scored with recall@5, recall@10 and mean reciprocal rank (MRR). Rate-limited queries are reported as errors, not misses. Evals run weekly and on demand in a separate GitHub Actions workflow, so an upstream outage never blocks a deploy.
+
+| Metric | Latest |
+|---|---|
+| recall@5 | 1.0 |
+| recall@10 | 1.0 |
+| MRR | 0.9 |
+
+The current set is 5 queries, a smoke test of search quality rather than a full benchmark.
 
 ## Container
 
@@ -143,14 +171,15 @@ docker run -p 8000:8000 --env-file .env -e ALLOWED_HOSTS=localhost ghcr.io/abyan
 The server deploys to **Azure Container Apps** with external HTTPS ingress, scale-to-zero and the Semantic Scholar key stored as a Container Apps secret. Azure terminates TLS at its ingress, and the server trusts the forwarded headers so its public URLs use `https://`.
 search_arxiv is disabled in the Azure deployment (ENABLE_ARXIV=false). Testing from inside the container showed arXiv returns 429 Rate exceeded to Azure's shared outbound IP addresses, even on the first request. It stays enabled when running locally.
 
-<!-- Live endpoint: add your https://<app>.azurecontainerapps.io URL here once deployed -->
+Live MCP endpoint: `https://lit-search-mcp.happymoss-01e1e9ce.eastus.azurecontainerapps.io/mcp`. It requires an Auth0 access token with the `search:papers` scope.
 
 ## Roadmap
 
-- [ ] Automated deploy to Azure from CI using OpenID Connect (no stored cloud credentials)
-- [ ] Structured logging, request tracing and latency metrics
-- [ ] Retrieval evals: a fixed query set scored with recall@k
-- [ ] Guardrails: prompt-injection screening of returned abstracts
+- [x] Automated deploy to Azure from CI using OpenID Connect
+- [x] Structured logging and per-tool latency metrics
+- [x] Retrieval evals scored with recall@k and MRR
+- [x] Prompt-injection screening of returned abstracts
+- [ ] Expand the eval set to 15-20 queries
 - [ ] Interactive browser sign-in for MCP clients through Auth0 dynamic client registration
 
 ## License
