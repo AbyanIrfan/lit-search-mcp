@@ -136,3 +136,20 @@ def test_http_without_auth_refuses_to_start(monkeypatch):
     monkeypatch.delenv("AUTH0_DOMAIN", raising=False)
     with pytest.raises(SystemExit):
         server.main()
+
+@respx.mock
+async def test_arxiv_timeout_retries_then_gives_readable_error():
+    route = respx.get(url__startswith=ARXIV).mock(side_effect=httpx.ReadTimeout("slow"))
+    with pytest.raises(ToolError, match="did not respond"):
+        await server.search_arxiv("QAOA")
+    assert route.call_count == 3
+
+
+@respx.mock
+async def test_arxiv_recovers_after_one_timeout():
+    respx.get(url__startswith=ARXIV).mock(side_effect=[
+        httpx.ReadTimeout("slow"),
+        httpx.Response(200, text=ATOM_FEED),
+    ])
+    paper = (await server.search_arxiv("QAOA"))[0]
+    assert paper["arxiv_id"] == "2604.02083"

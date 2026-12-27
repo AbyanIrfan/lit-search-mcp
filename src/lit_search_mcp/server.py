@@ -22,6 +22,8 @@ S2_URL = "https://api.semanticscholar.org/graph/v1/paper/search"
 FIELDS = "title,year,authors,venue,citationCount,externalIds,abstract,url"
 ARXIV_URL = "https://export.arxiv.org/api/query"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
+TIMEOUT = httpx.Timeout(25.0, connect=10.0)
+HEADERS = {"User-Agent": "lit-search-mcp/0.1 (+https://github.com/AbyanIrfan/lit-search-mcp)"}
 def build_server() -> MCPServer:
     """Build the server, with Auth0 auth if it's configured."""
     domain = os.getenv("AUTH0_DOMAIN", "").removeprefix("https://").strip("/")
@@ -53,12 +55,18 @@ async def _get_with_retry(
     headers: dict,
     retries: int = 3,
 ) -> httpx.Response:
-    """GET with exponential backoff on 429 rate-limit responses."""
+    """GET with exponential backoff on 429 responses and transient network errors."""
     for attempt in range(retries):
-        resp = await client.get(url, params=params, headers=headers)
+        try:
+            resp = await client.get(url, params=params, headers=headers)
+        except httpx.TransportError:  # timeouts, dropped connections, DNS failures
+            if attempt == retries - 1:
+                raise
+            await asyncio.sleep(2 ** attempt)
+            continue
         if resp.status_code != 429:
             return resp
-        await asyncio.sleep(2 ** attempt)  # wait 1s, 2s, 4s
+        await asyncio.sleep(2 ** attempt)
     return resp
 
 @mcp.tool()
@@ -78,8 +86,15 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
     if key := os.getenv("S2_API_KEY"):
         headers["x-api-key"] = key
 
-    async with httpx.AsyncClient(timeout=15) as client:
-        resp = await _get_with_retry(client, S2_URL, params, headers)
+    
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS) as client:
+            resp = await _get_with_retry(client, S2_URL, params, headers)
+    except httpx.TransportError as exc:
+        raise ToolError(
+            "Semantic Scholar could not be reached. "
+            "Try again shortly, or use search_arxiv instead."
+        ) from exc
 
     if resp.status_code == 429:
         raise ToolError("Semantic Scholar rate limit reached. Try again in a few seconds.")
@@ -123,10 +138,22 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
         "sortOrder": "descending",
     }
 
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-        resp = await _get_with_retry(client, ARXIV_URL, params, {})
+    try:
+        async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS, follow_redirects=True) as client:
+            resp = await _get_with_retry(client, ARXIV_URL, params, {})
+    except httpx.TransportError as exc:
+        raise ToolError(
+            "arXiv did not respond in time."
+            "Try again shortly, or use search_papers instead."
+            ) from exc
+
     if resp.status_code != 200:
         raise ToolError(f"arXiv returned HTTP {resp.status_code}.")
+
+    try:
+        root = ET.fromstring(resp.text)
+    except ET.ParseError as exc:
+        raise ToolError("arXiv returned a response that could not be read.") from exc
 
     root = ET.fromstring(resp.text)
     papers = []
