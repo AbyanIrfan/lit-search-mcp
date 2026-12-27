@@ -1,0 +1,7 @@
+[
+  {"query": "quantum approximate optimization algorithm", "expect": "a quantum approximate optimization algorithm"},
+  {"query": "CVaR variational quantum optimization", "expect": "improving variational quantum optimization using cvar"},
+  {"query": "warm-starting quantum optimization", "expect": "warm-starting quantum optimization"},
+  {"query": "quantum alternating operator ansatz", "expect": "quantum alternating operator ansatz"},
+  {"query": "portfolio optimization QAOA benchmarking", "expect": "benchmarking the performance of portfolio optimization with qaoa"}
+]

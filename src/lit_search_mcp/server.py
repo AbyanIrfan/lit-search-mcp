@@ -1,12 +1,18 @@
 import asyncio
+import functools
+import json
+import logging
 import os
 import re
+import time
+from datetime import UTC, datetime
 
 import httpx
 import uvicorn
 from defusedxml import ElementTree as ET
 from dotenv import load_dotenv
 from mcp.server import MCPServer
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -15,6 +21,73 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from lit_search_mcp.auth import Auth0TokenVerifier
+from lit_search_mcp.guardrails import clean_text, screen
+
+logger = logging.getLogger("lit_search_mcp")
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line, so Azure Log Analytics can query each field."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        entry = {
+            "ts": datetime.fromtimestamp(record.created, UTC).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+            **getattr(record, "fields", {}),
+        }
+        if record.exc_info:
+            entry["exc"] = self.formatException(record.exc_info)
+        return json.dumps(entry, default=str)
+
+
+def configure_logging() -> None:
+    handler = logging.StreamHandler()  # stderr, so stdio's JSON-RPC on stdout stays clean
+    handler.setFormatter(JsonFormatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    for name in ("mcp", "httpx", "uvicorn", "uvicorn.error", "uvicorn.access"):
+        lib_logger = logging.getLogger(name)
+        lib_logger.handlers.clear()
+        lib_logger.propagate = True
+
+
+def instrumented(fn):
+    """Log one structured event per tool call: tool, caller, outcome, result count, latency."""
+
+    @functools.wraps(fn)
+    async def wrapper(*args, **kwargs):
+        start = time.perf_counter()
+        outcome, count = "ok", None
+        try:
+            result = await fn(*args, **kwargs)
+            count = len(result)
+            return result
+        except ToolError:
+            outcome = "tool_error"
+            raise
+        except Exception:
+            outcome = "unexpected_error"
+            raise
+        finally:
+            token = get_access_token()
+            logger.info("tool_call", extra={"fields": {
+                "event": "tool_call",
+                "tool": fn.__name__,
+                "caller": token.client_id if token else "local",
+                "outcome": outcome,
+                "results": count,
+                "duration_ms": round((time.perf_counter() - start) * 1000),
+                "query": str(kwargs.get("query", args[0] if args else ""))[:100],
+            }})
+
+    return wrapper
+
+def _abstract_fields(raw: str | None) -> dict:
+    text, flagged = screen(raw or "")
+    if flagged:
+        logger.warning("abstract_flagged", extra={"fields": {"event": "abstract_flagged"}})
+    return {"abstract": text[:500], "abstract_flagged": flagged}
 
 load_dotenv()
 
@@ -57,20 +130,30 @@ async def _get_with_retry(
     retries: int = 3,
 ) -> httpx.Response:
     """GET with exponential backoff on 429 responses and transient network errors."""
+    host = httpx.URL(url).host
     for attempt in range(retries):
         try:
             resp = await client.get(url, params=params, headers=headers)
-        except httpx.TransportError:  # timeouts, dropped connections, DNS failures
+        except httpx.TransportError as exc:  # timeouts, dropped connections, DNS failures
             if attempt == retries - 1:
                 raise
+            logger.warning("upstream_retry", extra={"fields": {
+                "event": "upstream_retry", "host": host,
+                "attempt": attempt + 1, "reason": type(exc).__name__,
+            }})
             await asyncio.sleep(2 ** attempt)
             continue
         if resp.status_code != 429:
             return resp
+        logger.warning("upstream_retry", extra={"fields": {
+            "event": "upstream_retry", "host": host,
+            "attempt": attempt + 1, "reason": "429",
+        }})
         await asyncio.sleep(2 ** attempt)
     return resp
 
 @mcp.tool()
+@instrumented
 async def search_papers(query: str, limit: int = 5, year_from: int | None = None) -> list[dict]:
     """Search Semantic Scholar for academic papers.
 
@@ -105,18 +188,19 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
 
     return [
         {
-            "title": p.get("title"),
+            "title": clean_text(p.get("title") or ""),
             "year": p.get("year"),
             "authors": [a["name"] for a in p.get("authors", [])][:5],
             "venue": p.get("venue"),
             "citations": p.get("citationCount"),
             "arxiv_id": (p.get("externalIds") or {}).get("ArXiv"),
             "url": p.get("url"),
-            "abstract": (p.get("abstract") or "")[:500],
+            **_abstract_fields(p.get("abstract")),
         }
         for p in data
     ]
 
+@instrumented
 async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -> list[dict]:
     """Search arXiv directly for preprints, including very recent ones.
 
@@ -164,17 +248,18 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
         raw_id = entry.findtext("a:id", default="", namespaces=ATOM).rsplit("/abs/", 1)[-1]
         arxiv_id = re.sub(r"v\d+$", "", raw_id)
         papers.append({
-            "title": " ".join(entry.findtext("a:title", default="", namespaces=ATOM).split()),
+            "title": clean_text(entry.findtext("a:title", default="", namespaces=ATOM)),
             "published": entry.findtext("a:published", default="", namespaces=ATOM)[:10],
             "authors": [a.findtext("a:name", default="", namespaces=ATOM)
                         for a in entry.findall("a:author", ATOM)][:5],
             "arxiv_id": arxiv_id,
             "url": f"https://arxiv.org/abs/{arxiv_id}",
-            "abstract": " ".join(entry.findtext("a:summary", default="", namespaces=ATOM).split())[:500],
+            **_abstract_fields(entry.findtext("a:summary", default="", namespaces=ATOM)),
         })
     return papers
 
 def main():
+    configure_logging()
     transport = os.getenv("MCP_TRANSPORT", "stdio")
     if transport == "stdio":
         mcp.run()
@@ -195,6 +280,7 @@ def main():
         port=int(os.getenv("PORT", "8000")),
         proxy_headers=True,       # Azure ends HTTPS at its proxy and forwards plain HTTP
         forwarded_allow_ips="*",  # only Azure's proxy can reach the container
+        log_config=None,
     )
 
 if __name__ == "__main__":

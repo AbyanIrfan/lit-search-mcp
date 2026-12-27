@@ -1,0 +1,21 @@
+name: Retrieval evals
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * 1"   # Mondays 06:17 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  evals:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v10.3.0   # use the same setup-uv line as in ci.yml
+      - run: uv sync --locked
+      - name: Run retrieval evals
+        env:
+          S2_API_KEY: ${{ secrets.S2_API_KEY }}
+        run: uv run python evals/run_evals.py
