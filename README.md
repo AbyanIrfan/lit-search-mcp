@@ -105,6 +105,7 @@ MCP_TRANSPORT=streamable-http uv run lit-search-mcp
 | `RESOURCE_SERVER_URL` | For HTTP | `https://your-app.azurecontainerapps.io/mcp` | Public URL of the MCP endpoint |
 | `ALLOWED_HOSTS` | For HTTP | `your-app.azurecontainerapps.io` | Comma-separated host allowlist (default `127.0.0.1,localhost`) |
 | `HOST` / `PORT` | No | `0.0.0.0` / `8000` | Bind address (the container sets `0.0.0.0`) |
+| `ENABLE_ARXIV` | No | true | Set to false to disable search_arxiv |
 
 ## Testing
 
@@ -140,6 +141,7 @@ docker run -p 8000:8000 --env-file .env -e ALLOWED_HOSTS=localhost ghcr.io/abyan
 ## Deployment
 
 The server deploys to **Azure Container Apps** with external HTTPS ingress, scale-to-zero and the Semantic Scholar key stored as a Container Apps secret. Azure terminates TLS at its ingress, and the server trusts the forwarded headers so its public URLs use `https://`.
+search_arxiv is disabled in the Azure deployment (ENABLE_ARXIV=false). Testing from inside the container showed arXiv returns 429 Rate exceeded to Azure's shared outbound IP addresses, even on the first request. It stays enabled when running locally.
 
 <!-- Live endpoint: add your https://<app>.azurecontainerapps.io URL here once deployed -->
 
