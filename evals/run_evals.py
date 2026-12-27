@@ -4,8 +4,9 @@ import json
 import sys
 from pathlib import Path
 
-from lit_search_mcp.server import search_papers
 from mcp.server.mcpserver.exceptions import ToolError
+
+from lit_search_mcp.server import search_papers
 
 CASES = json.loads((Path(__file__).parent / "queries.json").read_text())
 THRESHOLD = 0.6  # minimum recall@10 to pass
