@@ -87,3 +87,35 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+          
+  deploy:
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Log in to Azure (OIDC, no stored password)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy this commit's image
+        run: |
+          az extension add --name containerapp --upgrade -y
+          az containerapp update \
+            --name lit-search-mcp \
+            --resource-group lit-search-rg \
+            --image ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA::7}
+
+      - name: Verify the live app is healthy
+        run: |
+          FQDN=$(az containerapp show -n lit-search-mcp -g lit-search-rg --query properties.configuration.ingress.fqdn -o tsv)
+          for i in $(seq 1 20); do
+            curl -sf "https://$FQDN/health" && exit 0
+            sleep 5
+          done
+          echo "Deployed app never became healthy" && exit 1
