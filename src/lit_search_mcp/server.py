@@ -24,6 +24,7 @@ ARXIV_URL = "https://export.arxiv.org/api/query"
 ATOM = {"a": "http://www.w3.org/2005/Atom"}
 TIMEOUT = httpx.Timeout(25.0, connect=10.0)
 HEADERS = {"User-Agent": "lit-search-mcp/0.1 (+https://github.com/AbyanIrfan/lit-search-mcp)"}
+ARXIV_ENABLED = os.getenv("ENABLE_ARXIV", "true").lower() == "true"
 def build_server() -> MCPServer:
     """Build the server, with Auth0 auth if it's configured."""
     domain = os.getenv("AUTH0_DOMAIN", "").removeprefix("https://").strip("/")
@@ -91,9 +92,9 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
         async with httpx.AsyncClient(timeout=TIMEOUT, headers=HEADERS) as client:
             resp = await _get_with_retry(client, S2_URL, params, headers)
     except httpx.TransportError as exc:
+        hint = " or use search_arxiv instead" if ARXIV_ENABLED else ""
         raise ToolError(
-            "Semantic Scholar could not be reached. "
-            "Try again shortly, or use search_arxiv instead."
+            f"Semantic Scholar could not be reached. Try again shortly{hint}."
         ) from exc
 
     if resp.status_code == 429:
@@ -115,7 +116,7 @@ async def search_papers(query: str, limit: int = 5, year_from: int | None = None
         }
         for p in data
     ]
-@mcp.tool()
+
 async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -> list[dict]:
     """Search arXiv directly for preprints, including very recent ones.
 
@@ -127,6 +128,8 @@ async def search_arxiv(query: str, limit: int = 5, newest_first: bool = False) -
         limit: Number of papers to return (1 to 20).
         newest_first: Sort by submission date instead of relevance.
     """
+    if ARXIV_ENABLED:
+        mcp.tool()(search_arxiv)
     limit = max(1, min(limit, 20))
     words = query.split()
     if not words:
